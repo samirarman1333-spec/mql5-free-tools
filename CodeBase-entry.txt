@@ -1,0 +1,93 @@
+WHICH BLOCK GOES WHERE
+Title field: the ENTRY NAME block.
+Short description field: the SHORT DESCRIPTION block.
+Full description field: the FULL DESCRIPTION block, from its first line to its last line and nothing after it.
+
+=====================================================================
+ENTRY NAME
+=====================================================================
+
+Session Volume Profile - volume at price for Asia, London and New York
+
+=====================================================================
+SHORT DESCRIPTION
+=====================================================================
+
+Volume at price per session: Asia, London and New York, each inside its own hours, GMT with DST.
+
+=====================================================================
+FULL DESCRIPTION
+=====================================================================
+
+WHAT IT DOES
+
+Every session gets its own volume profile: the volume of that session, sorted by price, drawn as horizontal bars inside the hours that session was open. Asia, London and New York on one chart.
+
+The highest volume price of each session is marked with a dotted line, and the session name and total volume are printed at the top of its profile.
+
+THE PROBLEM IT SOLVES
+
+A volume profile is usually built for a day, a week, a month or a visible range. That answers where volume built, but not who built it and when. Asia builds value at one price, London often takes it away from there, and New York builds it again somewhere else. One profile for the whole day hides exactly the part that matters.
+
+This indicator builds three, one per session, and keeps each one inside its own hours so they do not sit on top of each other.
+
+HOW TO READ IT
+
+Asia, London and New York each get their own colour, set by input. Each profile is drawn inside its own session, so the Asia profile sits over the Asian hours, the London profile over the London hours, and the New York profile over the New York hours.
+
+Objects are drawn behind the candles, so price stays visible. The longest bar of a session is the price where that session traded the most volume. The dotted line is that price. The label at the top left of each profile gives the session and its total volume.
+
+The default is three days back, so the chart stays readable. Raise InpDaysToShow if you want more.
+
+HOW THE VOLUME IS COUNTED
+
+This is the part that decides whether the numbers mean anything, so it is stated exactly.
+
+- Volume is read once per bar, from the terminal: tick volume by default, real volume if the symbol provides it and you switch the input.
+- Each bar's volume is spread across the price bins that the bar's high to low range covers, in proportion to how much of the bar's range falls in each bin. A bar that covers two and a half bins puts half of its volume in the third one, not all of it.
+- A bar whose high equals its low has no range, so its whole volume goes into the single bin that contains that price.
+- Individual ticks are never read, so the indicator assumes volume is spread evenly across each bar's range. On a bar with a long wick and all the trading at one end, that assumption is wrong, and it is wrong the same way for every profile built from bars.
+- Sessions that overlap count the overlapping bars in both sessions. London and New York overlap between 12:00 and 16:00 GMT by default, so those four hours are in both profiles. That is deliberate: the question is what London did and what New York did, not how to divide the overlap. The three session volumes can therefore add up to more than the day's volume.
+
+SESSION HOURS AND DAYLIGHT SAVING
+
+Session hours are fixed in GMT. That is deliberate: GMT is the one reference that does not move when a broker changes its clock.
+
+The indicator works out your broker's offset by itself. It compares the server clock with real GMT when it loads, and if the server is currently inside daylight saving by the chosen rule it takes an hour off, which gives the winter offset. It prints what it found in the Experts tab, so the number is visible rather than assumed.
+
+That detection reads your computer's clock and time zone, so a wrong PC clock gives a wrong offset. The check is one glance: read the line in the Experts tab, and if the profiles start an hour early or late, set the offset by hand.
+
+To set it by hand, compare the server clock in Market Watch with GMT and enter the difference in winter hours. A server showing 14:00 while GMT is 11:00 is GMT+3 in summer, so the winter offset is 2. Enter 2 and the indicator uses it instead of detecting.
+
+The daylight saving rule is EU by default, because most brokers on this platform follow it. If yours follows the US rule, switch it. The wrong rule moves every window by an hour during the months when the two rules differ.
+
+What the indicator does not do is follow London or New York local time. The defaults are the summer hours for those cities. When London or New York change their clocks, move the start and end hours by one if you want the window to track the local session. The indicator cannot know which convention you want, so it does not guess.
+
+If your broker follows neither rule, set InpTimeBase to server time and give the session hours in server time instead.
+
+NO REPAINT
+
+Only closed sessions are drawn by default. A closed session's profile is rebuilt from its own finished bars, so it comes out the same every time and never moves on screen when new bars arrive.
+
+If you switch InpDrawLiveSession on, the session still running is drawn too, and it refreshes at most once every five seconds so you can watch it build. It is the only thing on the chart that moves, it moves because you asked for it, and it stops moving the moment the session closes.
+
+LIMITS
+
+- Built for M1 to H1. On H4 and above a session holds too few bars to profile, so nothing is drawn and the Experts tab says why.
+- Bars are attributed by their open time. A bar that straddles a session boundary, which happens if you set a half hour start on an hourly chart, counts entirely on the side its open time falls on.
+- Real volume: on a symbol that reports none, which is most spot forex, tick volume is used instead and the Experts tab says so once.
+- No buy and sell split, no delta, no footprint, no bid ask classification. This is volume at price, per session, and nothing else.
+- The values are chart objects, not indicator buffers, so they are not available to iCustom() or to an Expert Advisor.
+- The highest volume price is the centre of the bin with the most volume, not an exact traded price. With 40 bins over a session the resolution is one fortieth of the session's range.
+- It needs bar history. A session whose bars the terminal has not downloaded yet is missing until it does.
+
+INPUTS
+
+Sessions: on or off, start hour, end hour and colour for Asia, London and New York.
+Time: GMT or server hours, the daylight saving rule, and the winter offset, which is detected unless you enter one.
+Volume: tick volume or real volume.
+Profile: bins per session, widest bar in chart bars, days to show, draw the live session or not, show the highest volume price, show labels, label font size.
+
+DEFAULTS
+
+Asia 00:00 to 08:00 GMT, London 07:00 to 16:00 GMT, New York 12:00 to 21:00 GMT. EU daylight saving rule, broker offset detected on load, 40 bins, 25 chart bars at the widest, three days back, closed sessions only, highest volume price marked, labels on.
