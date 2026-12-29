@@ -7,8 +7,9 @@
 //|                                                                  |
 //|  Volume is read per bar and spread across the price bins that the |
 //|  bar's high to low range covers, in proportion to the overlap.    |
-//|  Individual ticks are never read. Closed sessions are computed    |
-//|  once and never changed afterwards.                               |
+//|  Individual ticks are never read. A closed session is rebuilt on   |
+//|  each new bar from its own finished bars, so it always comes out   |
+//|  the same and never changes on screen.                            |
 //+------------------------------------------------------------------+
 #property copyright "Samir Arman"
 #property link      "https://samirarman1333-spec.github.io/samirarman-site/"
@@ -40,8 +41,8 @@ enum ENUM_SVP_VOL
 };
 
 input ENUM_SVP_TIMEBASE InpTimeBase       = SVP_GMT;      // Session hours are
-input int              InpServerOffset    = 2;            // Server offset in winter, hours from GMT
-input ENUM_SVP_DST     InpDstRule         = SVP_DST_US;   // Server daylight saving rule
+input int              InpServerOffset    = 99;           // Winter offset in hours from GMT, 99 = detect it
+input ENUM_SVP_DST     InpDstRule         = SVP_DST_EU;   // Server daylight saving rule
 input ENUM_SVP_VOL     InpVolumeType      = SVP_TICK;     // Volume to use
 
 input bool             InpAsiaOn          = true;         // Draw Asia
@@ -89,6 +90,10 @@ double   g_binVol[];
 datetime g_lastBar   = 0;
 int      g_lastRates = 0;
 uint     g_lastTick  = 0;
+bool     g_tfWarned  = false;
+bool     g_volWarned = false;
+int      g_winterOffset = 2;
+bool     g_offsetReady  = false;
 
 //+------------------------------------------------------------------+
 //| Initialisation                                                   |
@@ -186,7 +191,7 @@ bool InEuDst(const datetime gmt)
 int ServerOffsetSeconds(const datetime serverTime)
 {
    if(InpTimeBase == SVP_SERVER) return 0;
-   int winter = InpServerOffset * 3600;
+   int winter = g_winterOffset * 3600;
    datetime approxGmt = (datetime)((long)serverTime - winter);
    bool dst = false;
    if(InpDstRule == SVP_DST_US)      dst = InUsDst(approxGmt);
@@ -273,6 +278,87 @@ int CreateInstance(const int s, const int dayIndex, const datetime barTime)
    g_instHigh[i]  = 0.0;
    g_instVol[i]   = 0.0;
    return i;
+}
+
+//+------------------------------------------------------------------+
+//| Work out the broker's winter offset in GMT                       |
+//|                                                                  |
+//| TimeCurrent is the server clock, TimeGMT is real GMT, so their    |
+//| difference is the offset in force right now. If the server is     |
+//| currently inside daylight saving by the chosen rule, the winter   |
+//| offset is one hour less than that.                                |
+//+------------------------------------------------------------------+
+void ResolveOffset()
+{
+   if(InpServerOffset >= -12 && InpServerOffset <= 14)
+   {
+      g_winterOffset = InpServerOffset;
+      g_offsetReady  = true;
+      string sg = "";
+      if(g_winterOffset >= 0) sg = "+";
+      Print("Session Volume Profile: winter offset set by input, GMT", sg, g_winterOffset, ".");
+      return;
+   }
+
+   long tc = (long)TimeCurrent();
+   if(tc <= 0) return;                     // no server time yet, try again on the next call
+
+   long tg  = (long)TimeGMT();
+   long cur = tc - tg;
+
+   if(tg <= 0 || cur == 0 || cur < -14 * 3600 || cur > 14 * 3600)
+   {
+      g_winterOffset = 2;
+      g_offsetReady  = true;
+      Print("Session Volume Profile: could not detect the server offset, using winter GMT+2. If the profiles start an hour early or late, set InpServerOffset by hand.");
+      return;
+   }
+
+   datetime gmtNow = (datetime)tg;
+   bool dstNow = false;
+   if(InpDstRule == SVP_DST_US)      dstNow = InUsDst(gmtNow);
+   else if(InpDstRule == SVP_DST_EU) dstNow = InEuDst(gmtNow);
+
+   long winter = cur;
+   if(dstNow) winter -= 3600;
+
+   g_winterOffset = (int)MathRound((double)winter / 3600.0);
+
+   string sgCur = "";
+   if(cur >= 0) sgCur = "+";
+   string sgWin = "";
+   if(g_winterOffset >= 0) sgWin = "+";
+
+   string dstTxt = ", no daylight saving in force";
+   if(dstNow) dstTxt = ", daylight saving in force";
+
+   Print("Session Volume Profile: server clock is GMT", sgCur, DoubleToString((double)cur / 3600.0, 2),
+         dstTxt, ", so the winter offset is GMT", sgWin, g_winterOffset,
+         ". Set InpServerOffset to override.");
+
+   if(g_winterOffset < -12 || g_winterOffset > 14)
+   {
+      g_winterOffset = 2;
+      Print("Session Volume Profile: the detected offset looks wrong, using winter GMT+2 instead.");
+   }
+   g_offsetReady = true;
+}
+
+//+------------------------------------------------------------------+
+//| The moment a session is scheduled to close, in server time       |
+//+------------------------------------------------------------------+
+datetime ScheduledClose(const int k)
+{
+   int s        = g_instSess[k];
+   int dayIndex = g_instKey[k] % 1000000;
+
+   long gmtClose = (long)dayIndex * 86400 + (long)SessionEndMin(s) * 60;
+   if(SessionStartMin(s) > SessionEndMin(s))
+      gmtClose += 86400;                        // the window crosses midnight
+
+   datetime guessServer = (datetime)(gmtClose + (long)g_winterOffset * 3600);
+   int off = ServerOffsetSeconds(guessServer);
+   return (datetime)(gmtClose + off);
 }
 
 //+------------------------------------------------------------------+
@@ -411,6 +497,26 @@ int OnCalculate(const int rates_total,
    }
    g_lastTick = GetTickCount();
 
+   int barSeconds = PeriodSeconds();
+   if(barSeconds <= 0) barSeconds = 60;
+
+   // H4 and above hold too few bars per session for a profile to mean anything
+   if(barSeconds > 3600)
+   {
+      ObjectsDeleteAll(0, "SVP_");
+      ChartRedraw();
+      if(!g_tfWarned)
+      {
+         Print("Session Volume Profile is built for M1 to H1. On H4 and above a session holds too few bars to profile, so nothing is drawn.");
+         g_tfWarned = true;
+      }
+      g_lastBar   = lastBar;
+      g_lastRates = rates_total;
+      return rates_total;
+   }
+
+   if(!g_offsetReady) ResolveOffset();
+
    // the plot buffer draws nothing; fill only what is new
    int fromBar = prev_calculated - 1;
    if(fromBar < 0) fromBar = 0;
@@ -423,9 +529,6 @@ int OnCalculate(const int rates_total,
    int bins = InpBins;
    if(bins < 5)   bins = 5;
    if(bins > 200) bins = 200;
-
-   int barSeconds = PeriodSeconds();
-   if(barSeconds <= 0) barSeconds = 60;
 
    //--- only the window we draw, plus one day of margin
    int startBar = 0;
@@ -536,8 +639,24 @@ int OnCalculate(const int rates_total,
       int dayIndex    = (int)((long)gmt / 86400);
 
       double v = 0.0;
-      if(InpVolumeType == SVP_REAL) v = (double)volume[i];
-      else                          v = (double)tick_volume[i];
+      if(InpVolumeType == SVP_REAL)
+      {
+         v = (double)volume[i];
+         if(v <= 0.0 && tick_volume[i] > 0)
+         {
+            // most spot forex symbols report no real volume at all
+            v = (double)tick_volume[i];
+            if(!g_volWarned)
+            {
+               Print("This symbol reports no real volume. Tick volume is used instead.");
+               g_volWarned = true;
+            }
+         }
+      }
+      else
+      {
+         v = (double)tick_volume[i];
+      }
       if(v <= 0.0) continue;
 
       for(int s = 0; s < 3; s++)
@@ -555,11 +674,11 @@ int OnCalculate(const int rates_total,
             cur[s] = -1;
             for(int k = 0; k < g_instCount; k++)
             {
-               if(g_instKey[k] == key)
-               {
-                  cur[s] = k;
-                  break;
-               }
+               if(g_instKey[k] != key) continue;
+               if((long)time[i] < (long)g_instStart[k]) continue;
+               if((long)time[i] > (long)g_instEnd[k]) continue;
+               cur[s] = k;
+               break;
             }
          }
          if(cur[s] < 0) continue;
@@ -621,7 +740,7 @@ int OnCalculate(const int rates_total,
    ObjectsDeleteAll(0, "SVP_");
    for(int k = 0; k < g_instCount; k++)
    {
-      bool closed = (g_instEnd[k] < lastBar);
+      bool closed = ((long)lastBar >= (long)ScheduledClose(k));
       if(!closed && !InpDrawLiveSession) continue;
       if(closed && ((long)lastBar - (long)g_instEnd[k]) > (long)InpDaysToShow * 86400) continue;
       DrawInstance(k, bins, barSeconds);
